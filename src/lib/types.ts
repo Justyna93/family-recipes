@@ -16,13 +16,23 @@ export interface Recipe {
 
 export type RecipeSummary = Omit<Recipe, "ingredients" | "instructions">;
 
+/**
+ * One block of ingredients. Recipes that split their ingredient list under
+ * headings ("Sauce", "Toppings", "Dough") produce one group per heading;
+ * `title` is null for ingredients listed without a heading.
+ */
+export interface IngredientGroup {
+  title: string | null;
+  items: string[];
+}
+
 export interface ExtractedRecipe {
   title: string;
   image_url: string | null;
   categories: string[];
   prep_time: string | null;
   cook_time: string | null;
-  ingredients: string[];
+  ingredients: IngredientGroup[];
   instructions: string[];
 }
 

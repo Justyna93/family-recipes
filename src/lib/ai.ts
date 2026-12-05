@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import type { ExtractedRecipe } from "./types";
+import type { ExtractedRecipe, IngredientGroup } from "./types";
 
 function getClient() {
   const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -37,7 +37,7 @@ const SYSTEM_PROMPT = `You are a recipe extraction assistant. Extract the recipe
   "categories": string[],
   "prep_time": string | null,
   "cook_time": string | null,
-  "ingredients": string[],
+  "ingredients": [{ "title": string | null, "items": string[] }],
   "instructions": string[]
 }
 
@@ -51,7 +51,7 @@ Rules:
   - If ANY Polish cue is present, the recipe IS Polish. Do not translate it. Do not add bracketed English glosses. Leave every field exactly as written in Polish. When in doubt about Polish, treat it as Polish.
   - English recipes: also leave as-is. No bracketed translations.
   - For every OTHER language (French, Spanish, German, Italian, Estonian, Finnish, Hungarian, Latvian, Lithuanian, Czech, Slovak, Russian, Ukrainian, Romanian, Swedish, Norwegian, Danish, Dutch, Portuguese, Greek, Turkish, Bulgarian, Croatian, Serbian, Slovenian, and any other not Polish/English), translate into natural, fluent English:
-    - For "title" and each item in "ingredients": output the English translation first, then the original-language text in brackets. Example: "Kartoffelsalat" → "Potato salad (Kartoffelsalat)"; "200 g Mehl" → "200 g flour (200 g Mehl)". Apply this to every ingredient line.
+    - For "title", each ingredient group's "title", and each item in a group's "items": output the English translation first, then the original-language text in brackets. Example: "Kartoffelsalat" → "Potato salad (Kartoffelsalat)"; "200 g Mehl" → "200 g flour (200 g Mehl)". Apply this to every ingredient line.
     - For "instructions", "prep_time", and "cook_time": output ONLY the English translation. Do NOT include the original-language text in brackets.
   - Critical examples — these are Polish and must NOT be translated:
     - "Gulasz wołowy" stays "Gulasz wołowy" (NOT "Beef goulash (Gulasz wołowy)").
@@ -59,9 +59,15 @@ Rules:
     - "Schab pieczony" stays "Schab pieczony".
     - "200 g mąki" stays "200 g mąki" (NOT "200 g flour (200 g mąki)").
 - "categories" must only contain values from this exact list (use as many as apply, but ONLY from this list): Breakfast, Lunch, Keto, Paleo, GAPS, Baked, Salad, Sauce, Soup. Do not invent or use any other category values.
-- "ingredients" is an array with one item per ingredient line, as written in the recipe. CAPTURE EVERY INGREDIENT MENTIONED ANYWHERE in the source — including ingredients listed at the top of the recipe AND any additional, optional, or variation ingredients mentioned later in the body, in bullet lists, or in "you can also add" / "variations" / "options" sections. Never skip the opening ingredient block. Never include only the trailing list. If the same ingredient block appears in two places, include each item once.
-  - Read ingredient lines STRICTLY in source order, one line at a time. Do NOT merge two adjacent lines into one entry. Do NOT split a single ingredient line into two. Do NOT reorder lines. Do NOT swap quantities, units, or descriptors between adjacent lines (e.g. if line A is "2 cups flour" and line B is "1 tsp salt", never produce "2 cups salt" or "1 tsp flour"). Each output array entry corresponds to exactly one source line, in the same order it appears.
+- "ingredients" is an array of GROUPS. Each group is an object with "title" (the heading the source puts above that block of ingredients, or null when there is no heading) and "items" (an array with one string per ingredient line in that block). CAPTURE EVERY INGREDIENT MENTIONED ANYWHERE in the source — including ingredients listed at the top of the recipe AND any additional, optional, or variation ingredients mentioned later in the body, in bullet lists, or in "you can also add" / "variations" / "options" sections. Never skip the opening ingredient block. Never include only the trailing list. If the same ingredient block appears in two places, include each item once.
+  - GROUPING: if the source splits its ingredients under sub-headings — whatever the heading says, e.g. "Sauce", "Toppings", "Dough", "Filling", "Marinade", "Glaze", "For the cake", "Ciasto", "Krem", "Sos", "Nadzienie" — produce ONE group per heading, with "title" set to the heading EXACTLY as written in the source (same language, same wording; drop only a trailing colon) and "items" holding only the lines that sit under it. Keep the groups in source order.
+  - Do NOT invent, rename, merge, split, or reorder groups, and do NOT add a heading the source does not have. Do not turn a heading into an ingredient item, and do not repeat the heading inside its own items.
+  - If the source has a single ungrouped ingredient list, return exactly one group with "title": null and every line in "items".
+  - If some ingredients appear before the first heading, put those in a leading group with "title": null, then the headed groups after it.
+  - Ingredients found later in the body (optional extras, variations, "you can also add" lists) that the source does not put under a heading of their own: append them to the last group they belong to, or to a "title": null group if none fits. Never drop them.
+  - Read ingredient lines STRICTLY in source order, one line at a time. Do NOT merge two adjacent lines into one entry. Do NOT split a single ingredient line into two. Do NOT reorder lines. Do NOT swap quantities, units, or descriptors between adjacent lines (e.g. if line A is "2 cups flour" and line B is "1 tsp salt", never produce "2 cups salt" or "1 tsp flour"). Each entry in a group's "items" corresponds to exactly one source line, in the same order it appears.
   - If a line wraps visually across two display rows but is clearly one ingredient (e.g. a long descriptor continuing under the quantity), treat it as one entry. If two ingredients sit on the same physical row separated by a comma, bullet, or clear delimiter, treat them as two entries.
+  - Example shape for a recipe with a plain list followed by a "Toppings" heading: "ingredients": [{ "title": null, "items": ["2 cups (480 ml) flour", "1 tsp (5 ml) salt"] }, { "title": "Toppings", "items": ["50 g grated cheese", "fresh parsley"] }]
 - OCR / screenshot accuracy rules (apply to EVERY field — title, ingredients, instructions, categories, times):
   - Every word you output must be a real word in the recipe's language (Polish or English), a legitimate proper noun (brand name, place name, person's name), or a standard cooking abbreviation/unit (g, kg, ml, l, tsp, tbsp, oz, lb, °C, °F, min, h, dag, dkg, etc.). NEVER output a nonsense or non-existent word.
   - If a character or word is unclear, smudged, or ambiguous in the image, resolve it by choosing the most plausible REAL word that (a) fits the surrounding context, (b) makes sense in a recipe, and (c) matches the visible letters as closely as possible. For Polish, prefer correct diacritics (ą, ć, ę, ł, ń, ó, ś, ź, ż) over their plain-Latin lookalikes when the word is recognizably Polish.
@@ -167,9 +173,9 @@ function parseResponse(text: string): ExtractedRecipe {
     );
   }
 
-  let parsed: ExtractedRecipe;
+  let parsed: RawRecipe;
   try {
-    parsed = JSON.parse(json) as ExtractedRecipe;
+    parsed = JSON.parse(json) as RawRecipe;
   } catch {
     throw new Error("The AI returned a malformed recipe. Try the import again.");
   }
@@ -180,9 +186,11 @@ function parseResponse(text: string): ExtractedRecipe {
     );
   }
 
-  const ingredients = Array.isArray(parsed.ingredients) ? parsed.ingredients : [];
+  const ingredients = parseIngredientGroups(parsed.ingredients);
   const instructions = Array.isArray(parsed.instructions)
-    ? parsed.instructions
+    ? parsed.instructions.filter(
+        (s): s is string => typeof s === "string" && s.trim().length > 0
+      )
     : [];
   if (ingredients.length === 0 && instructions.length === 0) {
     throw new Error(
@@ -199,6 +207,68 @@ function parseResponse(text: string): ExtractedRecipe {
     ingredients,
     instructions,
   };
+}
+
+/** The model's answer before validation — every field is whatever it sent. */
+interface RawRecipe {
+  title?: unknown;
+  image_url?: string | null;
+  categories?: unknown;
+  prep_time?: string | null;
+  cook_time?: string | null;
+  ingredients?: unknown;
+  instructions?: unknown;
+}
+
+/**
+ * Normalise the model's "ingredients" into groups. The prompt asks for
+ * `[{ title, items }]`, but a flat `string[]` is still accepted so a reply in
+ * the older shape (and recipes imported by older builds) keeps working: bare
+ * strings collect into an untitled group. Groups with no usable items are
+ * dropped, so an empty list still trips the "no recipe content" check.
+ */
+function parseIngredientGroups(raw: unknown): IngredientGroup[] {
+  if (!Array.isArray(raw)) return [];
+
+  const groups: IngredientGroup[] = [];
+
+  const pushLoose = (line: string) => {
+    const last = groups[groups.length - 1];
+    if (last && last.title === null) last.items.push(line);
+    else groups.push({ title: null, items: [line] });
+  };
+
+  for (const entry of raw) {
+    if (typeof entry === "string") {
+      const line = entry.trim();
+      if (line) pushLoose(line);
+      continue;
+    }
+
+    if (!entry || typeof entry !== "object") continue;
+
+    const { title, items } = entry as { title?: unknown; items?: unknown };
+    const lines = Array.isArray(items)
+      ? items
+          .filter((i): i is string => typeof i === "string")
+          .map((i) => i.trim())
+          .filter(Boolean)
+      : [];
+    if (lines.length === 0) continue;
+
+    const heading =
+      typeof title === "string" && title.trim()
+        ? title.trim().replace(/[:：]\s*$/, "")
+        : null;
+
+    if (heading === null) {
+      lines.forEach(pushLoose);
+    } else {
+      groups.push({ title: heading, items: lines });
+    }
+  }
+
+  return groups;
 }
 
 // Pages served by a bot-protection challenge (Cloudflare "Just a moment…",
