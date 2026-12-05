@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import InlineEdit from "./InlineEdit";
 import ImageUpload from "./ImageUpload";
 import AddToCalendarButton from "./AddToCalendarButton";
@@ -83,6 +84,13 @@ export default function RecipeDetail({
   instructionsHtml,
 }: RecipeDetailProps) {
   const [imageUrl, setImageUrl] = useState(image_url);
+  const router = useRouter();
+
+  function handleImageUploaded(url: string) {
+    setImageUrl(url);
+    // Refresh so the recipe list and calendar pick up the new photo too.
+    router.refresh();
+  }
 
   useScreenWakeLock();
 
@@ -102,20 +110,15 @@ export default function RecipeDetail({
         <DeleteRecipeButton slug={slug} title={title} />
       </div>
 
-      {/* Hero image */}
-      {imageUrl ? (
-        <div className="w-full aspect-video rounded-xl overflow-hidden bg-stone-100 dark:bg-stone-800 mb-6">
-          <img
-            src={imageUrl}
-            alt={title}
-            className="w-full h-full object-cover"
-          />
-        </div>
-      ) : (
-        <div className="mb-6">
-          <ImageUpload slug={slug} onUploaded={setImageUrl} />
-        </div>
-      )}
+      {/* Hero image — tap to add one, or Change photo to replace it */}
+      <div className="mb-6">
+        <ImageUpload
+          slug={slug}
+          imageUrl={imageUrl}
+          alt={title}
+          onUploaded={handleImageUploaded}
+        />
+      </div>
 
       {/* Title */}
       <InlineEdit
