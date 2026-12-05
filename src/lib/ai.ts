@@ -109,43 +109,193 @@ function extractOgImage(html: string): string | null {
   return null;
 }
 
+/** Shorten text for inclusion in a user-facing error message. */
+function truncate(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? flat.slice(0, max) + "…" : flat;
+}
+
+/**
+ * Pull the first complete JSON object out of `text`, ignoring any prose the
+ * model may have wrapped around it. Brace counting skips braces inside string
+ * literals and honours backslash escapes, so nested objects and a stray "{"
+ * inside an ingredient line do not throw the count off.
+ */
+function extractJsonObject(text: string): string | null {
+  const start = text.indexOf("{");
+  if (start === -1) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+
+    if (ch === '"') inString = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+
+  return null;
+}
+
+// The model is asked for bare JSON, but when a page carries no usable recipe it
+// tends to answer in prose — sometimes an empty recipe object followed by an
+// explanation. Handing that to JSON.parse produced errors like "Unexpected
+// non-whitespace character after JSON at position 146", which told the user
+// nothing. Take the JSON object when there is one; otherwise report what the
+// model actually said.
 function parseResponse(text: string): ExtractedRecipe {
   const cleaned = text.replace(/```json\s*/g, "").replace(/```\s*/g, "").trim();
-  return JSON.parse(cleaned);
+
+  const json = extractJsonObject(cleaned);
+  if (!json) {
+    throw new Error(
+      "Could not read a recipe from this source. The AI replied: " +
+        truncate(cleaned, 300)
+    );
+  }
+
+  let parsed: ExtractedRecipe;
+  try {
+    parsed = JSON.parse(json) as ExtractedRecipe;
+  } catch {
+    throw new Error("The AI returned a malformed recipe. Try the import again.");
+  }
+
+  if (typeof parsed.title !== "string" || !parsed.title.trim()) {
+    throw new Error(
+      "No recipe found in this source — no recipe title was readable."
+    );
+  }
+
+  const ingredients = Array.isArray(parsed.ingredients) ? parsed.ingredients : [];
+  const instructions = Array.isArray(parsed.instructions)
+    ? parsed.instructions
+    : [];
+  if (ingredients.length === 0 && instructions.length === 0) {
+    throw new Error(
+      `No recipe content found for "${parsed.title}" — no ingredients or instructions were readable.`
+    );
+  }
+
+  return {
+    title: parsed.title,
+    image_url: parsed.image_url ?? null,
+    categories: Array.isArray(parsed.categories) ? parsed.categories : [],
+    prep_time: parsed.prep_time ?? null,
+    cook_time: parsed.cook_time ?? null,
+    ingredients,
+    instructions,
+  };
 }
+
+// Pages served by a bot-protection challenge (Cloudflare "Just a moment…",
+// CAPTCHA walls) return prose about security verification instead of a recipe.
+// Jina Reader returns the challenge page on a cold request and the real article
+// once its own render finishes, so an interstitial is worth retrying.
+function looksLikeBotCheck(text: string): boolean {
+  return (
+    /just a moment/i.test(text) ||
+    /performing security verification/i.test(text) ||
+    /requiring captcha/i.test(text) ||
+    /checking (if )?(your browser|the site connection)/i.test(text) ||
+    /verify (you are|that you are) (not a bot|human)/i.test(text) ||
+    /enable javascript and cookies to continue/i.test(text) ||
+    /(attention required|access denied).{0,40}cloudflare/i.test(text) ||
+    /cf-browser-verification|cf_chl_opt|__cf_chl/i.test(text)
+  );
+}
+
+/** A page with almost no text yielded nothing usable, whatever the status was. */
+function looksEmpty(text: string): boolean {
+  return text.trim().length < 200;
+}
+
+const JINA_ATTEMPTS = 3;
+const JINA_RETRY_DELAY_MS = 2000;
+
+const BROWSER_HEADERS: Record<string, string> = {
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+  "Accept":
+    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+  "Accept-Language": "en-US,en;q=0.9",
+  "Accept-Encoding": "gzip, deflate, br",
+  "Cache-Control": "no-cache",
+  "Pragma": "no-cache",
+  "Sec-Fetch-Dest": "document",
+  "Sec-Fetch-Mode": "navigate",
+  "Sec-Fetch-Site": "none",
+  "Sec-Fetch-User": "?1",
+  "Upgrade-Insecure-Requests": "1",
+};
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function fetchPageText(url: string): Promise<{ text: string; ogImage: string | null }> {
   // Try direct fetch first
-  const direct = await fetch(url, {
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-      "Accept":
-        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-      "Accept-Language": "en-US,en;q=0.9",
-      "Accept-Encoding": "gzip, deflate, br",
-      "Cache-Control": "no-cache",
-      "Pragma": "no-cache",
-      "Sec-Fetch-Dest": "document",
-      "Sec-Fetch-Mode": "navigate",
-      "Sec-Fetch-Site": "none",
-      "Sec-Fetch-User": "?1",
-      "Upgrade-Insecure-Requests": "1",
-    },
-  });
+  const direct = await fetch(url, { headers: BROWSER_HEADERS });
 
+  // A 200 can still be a challenge page, so check the body, not just the status.
   if (direct.ok) {
     const html = await direct.text();
-    return { text: stripHtml(html), ogImage: extractOgImage(html) };
+    if (!looksLikeBotCheck(html)) {
+      const text = stripHtml(html);
+      if (!looksEmpty(text)) {
+        return { text, ogImage: extractOgImage(html) };
+      }
+    }
   }
 
-  // Fallback: use Jina Reader to bypass anti-bot protection
-  const jinaRes = await fetch(`https://r.jina.ai/${url}`, {
-    headers: { Accept: "text/plain" },
-  });
-  if (!jinaRes.ok) throw new Error(`Failed to fetch URL: ${direct.status}`);
-  const text = await jinaRes.text();
-  return { text, ogImage: null };
+  // Fallback: use Jina Reader to bypass anti-bot protection. Its first response
+  // is often the origin's challenge page; retry before giving up.
+  let lastText = "";
+  for (let attempt = 1; attempt <= JINA_ATTEMPTS; attempt++) {
+    const jinaRes = await fetch(`https://r.jina.ai/${url}`, {
+      headers: { Accept: "text/plain" },
+    });
+
+    if (jinaRes.ok) {
+      lastText = await jinaRes.text();
+      if (!looksLikeBotCheck(lastText) && !looksEmpty(lastText)) {
+        return { text: lastText, ogImage: null };
+      }
+    }
+
+    if (attempt < JINA_ATTEMPTS) await sleep(JINA_RETRY_DELAY_MS);
+  }
+
+  const host = (() => {
+    try {
+      return new URL(url).hostname;
+    } catch {
+      return "that site";
+    }
+  })();
+
+  if (looksLikeBotCheck(lastText)) {
+    throw new Error(
+      `${host} is blocking automated access with a bot check, so the recipe could not be read. ` +
+        "Open the page in your browser and import a screenshot instead."
+    );
+  }
+
+  throw new Error(
+    `Could not read the page at ${host} (HTTP ${direct.status}). ` +
+      "Check the link, or import a screenshot instead."
+  );
 }
 
 export async function extractFromUrl(url: string): Promise<ExtractedRecipe> {
