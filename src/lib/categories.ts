@@ -1,6 +1,7 @@
 export const ALLOWED_CATEGORIES = [
   "Breakfast",
   "Lunch",
+  "Kids",
   "Keto",
   "Paleo",
   "GAPS",
@@ -8,6 +9,7 @@ export const ALLOWED_CATEGORIES = [
   "Salad",
   "Sauce",
   "Soup",
+  "Fermenting",
 ] as const;
 
 export type Category = (typeof ALLOWED_CATEGORIES)[number];
@@ -33,6 +35,12 @@ const POLISH_TO_ENGLISH: Record<string, Category> = {
   "sosy": "Sauce",
   "zupa": "Soup",
   "zupy": "Soup",
+  "dla dzieci": "Kids",
+  "dzieci": "Kids",
+  "kiszone": "Fermenting",
+  "kiszonki": "Fermenting",
+  "fermentacja": "Fermenting",
+  "fermentowane": "Fermenting",
 };
 
 export function normalizeCategory(value: string): Category | null {
