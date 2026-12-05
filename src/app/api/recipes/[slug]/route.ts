@@ -70,6 +70,18 @@ export async function DELETE(
   }
 }
 
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+function extFromContentType(contentType: string): string | null {
+  if (contentType.includes("jpeg") || contentType.includes("jpg")) return "jpg";
+  if (contentType.includes("png")) return "png";
+  if (contentType.includes("webp")) return "webp";
+  if (contentType.includes("gif")) return "gif";
+  if (contentType.includes("avif")) return "avif";
+  if (contentType.includes("heic") || contentType.includes("heif")) return "heic";
+  return null;
+}
+
 export async function PUT(
   req: NextRequest,
   { params }: { params: { slug: string } }
@@ -86,29 +98,54 @@ export async function PUT(
     return NextResponse.json({ error: "No file" }, { status: 400 });
   }
 
+  const ext = extFromContentType(file.type || "");
+  if (!ext) {
+    return NextResponse.json(
+      { error: "Please choose a JPEG, PNG, WebP, GIF, AVIF or HEIC image" },
+      { status: 400 }
+    );
+  }
+
+  if (file.size > MAX_IMAGE_BYTES) {
+    return NextResponse.json(
+      { error: "That image is too large (max 10 MB)" },
+      { status: 400 }
+    );
+  }
+
   try {
     const supabase = createClient(
       process.env.SUPABASE_URL!,
       process.env.SUPABASE_SERVICE_ROLE_KEY!
     );
 
-    const ext = file.name.split(".").pop() || "jpg";
     const path = `recipes/${params.slug}.${ext}`;
     const buffer = Buffer.from(await file.arrayBuffer());
 
-    await supabase.storage.from("recipe-images").upload(path, buffer, {
-      contentType: file.type,
-      upsert: true,
-    });
+    const upload = await supabase.storage
+      .from("recipe-images")
+      .upload(path, buffer, {
+        contentType: file.type,
+        upsert: true,
+      });
+
+    if (upload.error) {
+      return NextResponse.json({ error: "Upload failed" }, { status: 500 });
+    }
 
     const { data } = supabase.storage
       .from("recipe-images")
       .getPublicUrl(path);
 
-    await updateRecipe(params.slug, { image_url: data.publicUrl });
+    // The storage path is stable per slug + extension, so a replacement
+    // image reuses the same public URL. Add a version query so browsers
+    // and the CDN don't keep serving the previous photo.
+    const imageUrl = `${data.publicUrl}?v=${Date.now()}`;
+
+    await updateRecipe(params.slug, { image_url: imageUrl });
     revalidateRecipe(params.slug);
 
-    return NextResponse.json({ image_url: data.publicUrl });
+    return NextResponse.json({ image_url: imageUrl });
   } catch {
     return NextResponse.json({ error: "Upload failed" }, { status: 500 });
   }
