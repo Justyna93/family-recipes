@@ -19,3 +19,13 @@ alter table public.meal_plan enable row level security;
 -- anon and authenticated roles are blocked before RLS is even consulted.
 revoke all on public.recipes   from anon, authenticated;
 revoke all on public.meal_plan from anon, authenticated;
+
+-- Future tables: Supabase's default privileges grant everything to anon and
+-- authenticated on each new table, so one created later would arrive wide open.
+-- This changes that default for tables created by this role (postgres, which is
+-- what the SQL editor and dashboard use).
+--
+-- RLS itself cannot be defaulted -- there is no ALTER DEFAULT PRIVILEGES
+-- equivalent for it -- so a new table still needs its own
+-- "enable row level security" line above.
+alter default privileges in schema public revoke all on tables from anon, authenticated;
