@@ -2,9 +2,11 @@ import { getAllRecipes } from "@/lib/db";
 import RecipeGrid from "@/components/RecipeGrid";
 import type { RecipeSummary } from "@/lib/types";
 
-export const revalidate = 60;
+interface HomePageProps {
+  searchParams: { q?: string; cat?: string };
+}
 
-export default async function HomePage() {
+export default async function HomePage({ searchParams }: HomePageProps) {
   let recipes: RecipeSummary[] = [];
   let categories: string[] = [];
 
@@ -36,7 +38,12 @@ export default async function HomePage() {
           </p>
         </div>
       ) : (
-        <RecipeGrid recipes={recipes} categories={categories} />
+        <RecipeGrid
+          recipes={recipes}
+          categories={categories}
+          initialQuery={searchParams.q ?? ""}
+          initialCategory={searchParams.cat ?? null}
+        />
       )}
     </main>
   );

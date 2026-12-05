@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useEffect, useState, useMemo } from "react";
 import Fuse from "fuse.js";
 import type { RecipeSummary } from "@/lib/types";
 import RecipeCard from "./RecipeCard";
@@ -10,11 +10,34 @@ import CategoryFilter from "./CategoryFilter";
 interface RecipeGridProps {
   recipes: RecipeSummary[];
   categories: string[];
+  initialQuery?: string;
+  initialCategory?: string | null;
 }
 
-export default function RecipeGrid({ recipes, categories }: RecipeGridProps) {
-  const [query, setQuery] = useState("");
-  const [activeCategory, setActiveCategory] = useState<string | null>(null);
+export default function RecipeGrid({
+  recipes,
+  categories,
+  initialQuery = "",
+  initialCategory = null,
+}: RecipeGridProps) {
+  const [query, setQuery] = useState(initialQuery);
+  const [activeCategory, setActiveCategory] = useState<string | null>(initialCategory);
+
+  // Mirror the filters into the URL (no navigation, no history entry) so that
+  // opening a recipe and coming Back lands on the same filtered list.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (query) params.set("q", query);
+    else params.delete("q");
+    if (activeCategory) params.set("cat", activeCategory);
+    else params.delete("cat");
+
+    const search = params.toString();
+    const url = `${window.location.pathname}${search ? `?${search}` : ""}`;
+    if (url !== `${window.location.pathname}${window.location.search}`) {
+      window.history.replaceState(null, "", url);
+    }
+  }, [query, activeCategory]);
 
   const fuse = useMemo(
     () =>
