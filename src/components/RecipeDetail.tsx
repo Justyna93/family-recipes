@@ -180,8 +180,10 @@ export default function RecipeDetail({
       {/* Ingredients */}
       <div className="mt-8">
         <h2 className="text-lg font-semibold text-stone-800 dark:text-stone-100 mb-3">Ingredients</h2>
+        {/* Imported recipes keep their own sub-headings ("Sauce", "Toppings")
+            as h4s between the bullet groups. */}
         <div
-          className="prose prose-stone dark:prose-invert prose-sm max-w-none"
+          className="prose prose-stone dark:prose-invert prose-sm max-w-none prose-h4:text-sm prose-h4:font-semibold prose-h4:text-stone-700 dark:prose-h4:text-stone-300 prose-h4:mt-5 prose-h4:mb-2"
           dangerouslySetInnerHTML={{ __html: ingredientsHtml }}
         />
       </div>

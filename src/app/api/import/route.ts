@@ -4,6 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { auth } from "@/auth";
 import { extractFromUrl, extractFromImage, findUnsplashImage } from "@/lib/ai";
 import { createRecipe, slugExists, RECIPES_TAG } from "@/lib/db";
+import { ingredientGroupsToMarkdown } from "@/lib/markdown";
 import slugify from "slugify";
 
 function getMimeType(filename: string): "image/jpeg" | "image/png" | "image/webp" {
@@ -134,7 +135,7 @@ export async function POST(req: NextRequest) {
       prep_time: extracted.prep_time,
       cook_time: extracted.cook_time,
       notes: null,
-      ingredients: extracted.ingredients.map((i) => `- ${i}`).join("\n"),
+      ingredients: ingredientGroupsToMarkdown(extracted.ingredients),
       instructions: extracted.instructions
         .map((s, i) => `${i + 1}. ${s}`)
         .join("\n"),
